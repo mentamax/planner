@@ -8,11 +8,13 @@
 // 作業できる時間（prefs）と、Google カレンダーの予定で埋まっている時間から、各日の空き時間を求め、
 // 締め切りの早い計画から順に、ステップを前から空き時間へ詰めていく。
 import { addDays, diffDays, dow } from './dates.js';
+import { daySegments } from './model.js';
 
 export const DEFAULT_PREFS = {
   weekday: ['18:00', '23:00'], // 平日に作業できる時間帯
   holiday: ['10:00', '22:00'], // 土日
   maxPerDay: 180, // 1 日に割り当てる上限（分）。詰め込みすぎないように
+  allDayBlocks: true, // 終日の予定（旅行・合宿など）がある日は作業を入れない
   u: 0,
 };
 
@@ -32,6 +34,23 @@ export function fmtMinutes(m) {
 }
 
 export const isHoliday = date => [0, 6].includes(dow(date));
+
+/** Google の祝日カレンダーの予定か（例: ja.japanese#holiday@group.v.calendar.google.com） */
+export const isHolidayEvent = item => /#holiday@/.test(item?.google?.containerId || '');
+
+/**
+ * その日の予定から、作業に使えない時間帯を求める。
+ * 終日の予定がある日は、1 日まるごと使えないものとする（allDayBlocks: false で、時刻のある予定だけを避ける）。
+ * 祝日カレンダーの「祝日」は休みの日なので、作業を止めない（土日と同じ時間帯で数える。offDay を参照）。
+ */
+export function busyFromItems(items, date, { allDayBlocks = true } = {}) {
+  const events = items.filter(i => i.kind === 'event' && !isHolidayEvent(i));
+  if (allDayBlocks && events.some(i => !i.startTime)) return [[0, 1440]];
+  return daySegments(events, date).map(seg => [seg.s, seg.e]);
+}
+
+/** 祝日か（その日の予定に祝日カレンダーのものがあるか） */
+export const offDayFromItems = items => items.some(i => i.kind === 'event' && isHolidayEvent(i));
 
 /** 計画ごとの色（ステップのタスクや作業の時間枠を、他の予定と見分けるため）。カレンダーの色と紛れにくい色を選んである */
 export const PLAN_COLORS = ['#7b4fd6', '#0f8b8d', '#d9731a', '#c2417a', '#3f5bd0', '#4f8a2b'];
@@ -59,6 +78,7 @@ function union(list) {
  *   asHoliday: 平日でも土日の時間帯で数える（年末年始などの休みの期間向け）
  */
 export function freeSlots(date, prefs, busy, { today, nowMin, asHoliday = false, taken = [] } = {}) {
+  if (busy.some(([s, e]) => s <= 0 && e >= 1440)) return []; // 1 日まるごと使えない日
   const [from, to] = (asHoliday || isHoliday(date) ? prefs.holiday : prefs.weekday).map(toMin);
   let start = from;
   if (date === today && nowMin != null) start = Math.max(start, Math.ceil(nowMin / SLOT) * SLOT);
@@ -100,7 +120,8 @@ export const workDay = (plan, date) => !Array.isArray(plan.days) || !plan.days.l
 /**
  * すべての計画をまとめて割り当てる（同じ日の空き時間を、複数の計画で取り合わないように）。
  *   plans:  有効な計画の一覧
- *   busyOn: date => その日の予定の時間帯 [[開始分, 終了分], …]
+ *   busyOn: date => その日の予定の時間帯 [[開始分, 終了分], …]（[[0, 1440]] なら 1 日まるごと使えない）
+ *   offDay: date => 祝日か（土日と同じ時間帯で数える）
  *   isDone: (plan, step) => そのステップが終わっているか（タスクの完了状態を見る）
  * 戻り値: { byPlan: { 計画ID: 結果 }, byDate: { 日付: [{ planId, stepId, minutes, start, end }] } }
  *   start / end は作業する時間帯（分）。ひと続きの空き時間ごとに 1 件
@@ -108,7 +129,7 @@ export const workDay = (plan, date) => !Array.isArray(plan.days) || !plan.days.l
  *            remaining: 残りの分, total, done: 終わった分, shortage: 間に合わない分, usesBuffer: 余裕の日まで使うか,
  *            overdue: 締め切りを過ぎているか, window: planWindow の結果 }
  */
-export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PREFS, busyOn = () => [], isDone = (p, s) => !!s.done }) {
+export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PREFS, busyOn = () => [], offDay = () => false, isDone = (p, s) => !!s.done }) {
   const busyCache = new Map();
   const takenOn = new Map(); // 日付 → すでに割り当てた時間帯
   const usedOn = new Map(); // 日付 → すでに割り当てた分数
@@ -118,7 +139,7 @@ export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PRE
   };
   /** その計画から見た、その日の空き時間帯と、割り当ててよい分数 */
   const availOf = (plan, date) => {
-    const slots = freeSlots(date, prefs, busyOf(date), { today, nowMin, asHoliday: !!plan.asHoliday, taken: takenOn.get(date) || [] });
+    const slots = freeSlots(date, prefs, busyOf(date), { today, nowMin, asHoliday: !!plan.asHoliday || offDay(date), taken: takenOn.get(date) || [] });
     const limit = (plan.maxPerDay || prefs.maxPerDay) - (usedOn.get(date) || 0);
     const free = slots.reduce((a, [s, e]) => a + e - s, 0);
     return { slots, cap: Math.max(0, Math.min(free, limit)) };

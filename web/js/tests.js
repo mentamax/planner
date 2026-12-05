@@ -253,6 +253,18 @@ function pureTests() {
   const shared = P.schedulePlans([planA, planB], { ...opts, busyOn: d => (d === '2026-12-09' ? [[18 * 60 + 30, 19 * 60]] : []) });
   const day9 = shared.byDate['2026-12-09'].map(w => [w.start, w.end]).sort((a, b) => a[0] - b[0]);
   eq('時間枠: 予定を避け、計画どうしで重ならない', [day9.every(([a, z], i) => i === 0 || a >= day9[i - 1][1]), day9.some(([a, z]) => a < 19 * 60 && z > 18 * 60 + 30)], [true, false]);
+  // 終日の予定と祝日
+  const allDay = (o = {}) => ({ kind: 'event', date: '2026-12-08', endDate: '2026-12-08', startTime: null, endTime: null, google: { containerId: 'me@example.com' }, ...o });
+  const holiday = allDay({ google: { containerId: 'ja.japanese#holiday@group.v.calendar.google.com' } });
+  eq('終日の予定がある日は 1 日まるごと使わない', [P.busyFromItems([allDay()], '2026-12-08'), P.freeSlots('2026-12-08', prefs, [[0, 1440]])], [[[0, 1440]], []]);
+  eq('設定で、終日の予定を避けないこともできる', P.busyFromItems([allDay(), allDay({ startTime: '19:00', endTime: '20:00' })], '2026-12-08', { allDayBlocks: false }), [[19 * 60, 20 * 60]]);
+  eq('祝日は作業を止めず、休みの日として扱う', [P.busyFromItems([holiday], '2026-12-08'), P.offDayFromItems([holiday]), P.offDayFromItems([allDay()])], [[], true, false]);
+  const blocked = P.schedulePlans([{ id: 'Z', deadline: '2026-12-10', pace: 'early', steps: [{ id: 'z1', minutes: 120 }, { id: 'z2', minutes: 120 }] }], {
+    ...opts,
+    busyOn: d => (d === '2026-12-08' ? [[0, 1440]] : []),
+    offDay: d => d === '2026-12-09',
+  });
+  eq('割り当て: 終日の予定の日を飛ばし、祝日は朝から', [Object.keys(blocked.byDate).sort(), blocked.byDate['2026-12-09'][0].start], [['2026-12-07', '2026-12-09'], 600]);
   eq('計画の色', [P.planColor({ color: 1 }), P.planColor({ id: 'abc' }) === P.planColor({ id: 'abc' })], [P.PLAN_COLORS[1], true]);
   eq('逆算: 時間の表示', [P.fmtMinutes(45), P.fmtMinutes(120), P.fmtMinutes(90)], ['45分', '2時間', '1時間30分']);
   const pm = P.mergePlans(

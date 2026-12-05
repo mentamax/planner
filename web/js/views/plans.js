@@ -4,8 +4,7 @@
 import { h } from '../dom.js';
 import { state, stateVersion, itemsOn, createItem, updateItem, deleteItem, restoreItem, activePlans, savePlan, removePlan, savePlanPrefs, findPlanTask } from '../store.js';
 import { today, addDays, fmtDay, fmtMD, minToTime, WD, dow } from '../dates.js';
-import { daySegments } from '../model.js';
-import { schedulePlans, freeMinutes, planWindow, workDay, planColor, PLAN_COLORS, planStatus, fmtMinutes, daysLeft, STATUS_TEXT, DEFAULT_PREFS } from '../plan.js';
+import { schedulePlans, freeMinutes, planWindow, workDay, planColor, PLAN_COLORS, planStatus, fmtMinutes, daysLeft, STATUS_TEXT, DEFAULT_PREFS, busyFromItems, offDayFromItems } from '../plan.js';
 import { openModal, Field } from '../dialogs.js';
 import { Check, icon, toast } from '../ui.js';
 import { ProgressBar } from './board.js';
@@ -18,12 +17,10 @@ function isStepDone(plan, step) {
   return item ? !!item.done : !!step.done;
 }
 
-/** 予定で埋まっている時間（その日の、時刻のある予定。終日の予定は作業を妨げないものとして扱う） */
-const busyOn = date =>
-  daySegments(
-    itemsOn(date).filter(i => i.kind === 'event'),
-    date,
-  ).map(seg => [seg.s, seg.e]);
+/** 予定で埋まっている時間（終日の予定がある日は 1 日まるごと。設定で、時刻のある予定だけにもできる） */
+const busyOn = (date, prefs = state.planPrefs) => busyFromItems(itemsOn(date), date, { allDayBlocks: prefs.allDayBlocks !== false });
+/** 祝日（祝日カレンダーを表示しているとき）。土日と同じ時間帯で数える */
+const offDay = date => offDayFromItems(itemsOn(date));
 
 /** すべての計画を割り当てる。draft を渡すと、同じIDの計画をそれに置き換えて計算する（作成中のプレビュー用） */
 let cached = { key: '', result: null };
@@ -35,7 +32,7 @@ export function computeSchedule(draft = null, prefs = state.planPrefs) {
   if (!draft && cached.key === key) return cached.result;
   const plans = activePlans().filter(p => !draft || p.id !== draft.id);
   if (draft) plans.push(draft);
-  const result = schedulePlans(plans, { today: today(), nowMin, prefs, busyOn, isDone: isStepDone });
+  const result = schedulePlans(plans, { today: today(), nowMin, prefs, busyOn: d => busyOn(d, prefs), offDay, isDone: isStepDone });
   if (!draft) cached = { key, result };
   return result;
 }
@@ -252,7 +249,7 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
       const prefsBox = h(
         'details',
         { class: 'plan-prefs' },
-        h('summary', null, `作業できる時間（平日 ${prefs.weekday.join('〜')}・土日 ${prefs.holiday.join('〜')}・1日 ${fmtMinutes(prefs.maxPerDay)}まで）`),
+        h('summary', null, `作業できる時間（平日 ${prefs.weekday.join('〜')}・土日 ${prefs.holiday.join('〜')}・1日 ${fmtMinutes(prefs.maxPerDay)}まで${prefs.allDayBlocks !== false ? '・終日の予定がある日は休み' : ''}）`),
         Field('平日', timeInput(prefs.weekday[0], v => (prefs.weekday = [v, prefs.weekday[1]])), h('span', { class: 'dash' }, '〜'), timeInput(prefs.weekday[1], v => (prefs.weekday = [prefs.weekday[0], v]))),
         Field('土日', timeInput(prefs.holiday[0], v => (prefs.holiday = [v, prefs.holiday[1]])), h('span', { class: 'dash' }, '〜'), timeInput(prefs.holiday[1], v => (prefs.holiday = [prefs.holiday[0], v]))),
         Field(
@@ -263,7 +260,13 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
             [60, 90, 120, 180, 240, 300, 360, 480].map(m => h('option', { value: String(m) }, fmtMinutes(m))),
           ),
         ),
-        h('p', { class: 'form-hint' }, 'カレンダーの予定（時刻のあるもの）が入っている時間は除いて割り当てます。この設定はすべての計画で共通です。'),
+        h(
+          'label',
+          { class: 'inline plan-holiday' },
+          h('input', { type: 'checkbox', checked: prefs.allDayBlocks !== false, onchange: e => ((prefs.allDayBlocks = e.target.checked), update()) }),
+          '終日の予定（旅行・合宿など）がある日は作業を入れない',
+        ),
+        h('p', { class: 'form-hint' }, '時刻のある予定の時間も避けて割り当てます。祝日カレンダーを表示していれば、祝日は土日と同じ時間帯で数えます。この設定はすべての計画で共通です。'),
       );
 
       function StepRow(step, index) {
@@ -346,8 +349,8 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
         let free = 0;
         for (let d = win.from; d <= win.hardEnd; d = addDays(d, 1)) {
           if (!workDay(draft, d)) continue;
-          const opts = { today: t, nowMin: now.getHours() * 60 + now.getMinutes(), asHoliday: !!draft.asHoliday };
-          free += Math.min(draft.maxPerDay || prefs.maxPerDay, freeMinutes(d, prefs, busyOn(d), opts));
+          const opts = { today: t, nowMin: now.getHours() * 60 + now.getMinutes(), asHoliday: !!draft.asHoliday || offDay(d) };
+          free += Math.min(draft.maxPerDay || prefs.maxPerDay, freeMinutes(d, prefs, busyOn(d, prefs), opts));
         }
         // 日ごとの作業（いつ・何時から・どのステップ）
         const byDay = Object.entries(sched.byDate)
@@ -429,8 +432,9 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
         if (!draft.title) return fail('目標を入力してください。');
         if (!draft.steps.length) return fail('ステップを 1 つ以上入力してください。');
         if (draft.period && (!draft.period.from || !draft.period.until || draft.period.from > draft.period.until)) return fail('期間の開始日と終了日を確認してください。');
-        const prefsChanged = JSON.stringify([prefs.weekday, prefs.holiday, prefs.maxPerDay]) !== JSON.stringify([state.planPrefs.weekday, state.planPrefs.holiday, state.planPrefs.maxPerDay]);
-        if (prefsChanged) savePlanPrefs({ weekday: prefs.weekday, holiday: prefs.holiday, maxPerDay: prefs.maxPerDay });
+        const pick = x => [x.weekday, x.holiday, x.maxPerDay, x.allDayBlocks !== false];
+        const prefsChanged = JSON.stringify(pick(prefs)) !== JSON.stringify(pick(state.planPrefs));
+        if (prefsChanged) savePlanPrefs({ weekday: prefs.weekday, holiday: prefs.holiday, maxPerDay: prefs.maxPerDay, allDayBlocks: prefs.allDayBlocks !== false });
         applyPlan(draft, { before: plan });
         close();
         toast(isNew ? `計画「${draft.title}」を作りました。各ステップをタスクとして追加しました` : `計画「${draft.title}」を更新しました`);
@@ -543,6 +547,8 @@ export function PlanList() {
           const next = nextIndex >= 0 ? plan.steps[nextIndex] : null;
           const nextDue = next ? next.due || res.steps[nextIndex].finish : null;
           const replan = status === 'late' || status === 'short';
+          // 予定が増えた・設定を変えたなどで、ステップを終える目安の日がタスクの期限とずれた
+          const moved = plan.steps.some((s, i) => !res.steps[i]?.done && s.due && res.steps[i]?.finish && s.due !== res.steps[i].finish);
           return h(
             'div',
             { class: 'plan-card', style: { '--pc': planColor(plan) }, role: 'button', tabIndex: 0, onclick: () => openPlanDialog({ plan }), onkeydown: e => e.key === 'Enter' && openPlanDialog({ plan }) },
@@ -561,19 +567,19 @@ export function PlanList() {
               { class: 'plan-card-foot' },
               h('span', { class: `plan-status status-${status}` }, STATUS_TEXT[status]),
               next ? h('span', { class: 'plan-next' }, `次: ${next.title}${nextDue ? `（${fmtDay(nextDue)}まで）` : ''}`) : null,
-              replan
+              replan || moved
                 ? h(
                     'button',
                     {
                       class: 'btn small',
-                      title: 'いまの進み具合と予定から、残りを割り当て直します',
+                      title: replan ? 'いまの進み具合と予定から、残りを割り当て直します' : '予定の変更に合わせて、ステップのタスクの期限を直します',
                       onclick: e => {
                         e.stopPropagation();
                         applyPlan(plan, { before: plan });
-                        toast(`「${plan.title}」の残りを組み直しました`);
+                        toast(replan ? `「${plan.title}」の残りを組み直しました` : `「${plan.title}」のタスクの期限を更新しました`);
                       },
                     },
-                    '組み直す',
+                    replan ? '組み直す' : '期限を更新',
                   )
                 : null,
             ),
