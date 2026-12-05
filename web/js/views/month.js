@@ -1,8 +1,9 @@
 // 月表示。週ごとの行の左端に週番号（週メモの印つき）、各日に予定とタスクを並べる。
 import { h } from '../dom.js';
-import { state, emit, itemsOn, setCursor, setView, dayNoteKey, weekNoteKey, toggleDone } from '../store.js';
+import { state, planInfoFor, emit, itemsOn, setCursor, setView, dayNoteKey, weekNoteKey, toggleDone } from '../store.js';
 import { monthWeeks, today, WD, dow, isoWeek, mondayOf, fmtDay } from '../dates.js';
 import { NoteDot, dragSource, dropTarget, isPhone } from '../ui.js';
+import { planColor } from '../plan.js';
 import { openItemDialog } from '../dialogs.js';
 
 export function MonthView() {
@@ -112,12 +113,13 @@ function DayCell(d, { month, t, cursor, maxChips }) {
 export function Chip(item, date) {
   const isTask = item.kind === 'task';
   const timed = !isTask && item.startTime;
-  const cls = ['chip', isTask ? 'chip-task' : timed ? 'chip-timed' : 'chip-allday', item.done && 'done'].filter(Boolean).join(' ');
+  const info = isTask ? planInfoFor(item) : null; // 計画のタスクは色付きの枠で、他の予定と見分ける
+  const cls = ['chip', isTask ? 'chip-task' : timed ? 'chip-timed' : 'chip-allday', item.done && 'done', info && 'chip-plan'].filter(Boolean).join(' ');
   return h(
     'div',
     {
       class: cls,
-      style: { '--c': item.color || 'var(--accent)' },
+      style: { '--c': info ? planColor(info.plan) : item.color || 'var(--accent)' },
       title: item.title,
       ...dragSource(item, date),
       onclick: e => {

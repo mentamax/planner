@@ -77,6 +77,8 @@ const dirty = new Set();
 let version = 0;
 let persistTimer = 0;
 
+/** 状態が変わるたびに増える番号（計算結果を使い回すときの目印） */
+export const stateVersion = () => version;
 export const subscribe = fn => (listeners.add(fn), () => listeners.delete(fn));
 /** アイテムがユーザー操作で変わったときに呼ばれる（同期の起点） */
 export const onMutation = fn => mutationHooks.add(fn);
@@ -334,6 +336,28 @@ export function applyRemotePlans({ plans, prefs }) {
 export function findPlanTask(ref) {
   if (!ref) return null;
   return (ref.id && findItem(ref.id)) || (ref.g && state.items.find(i => i.kind === 'task' && i.google?.id === ref.g)) || null;
+}
+
+let planIndex = { version: -1, map: new Map() };
+/**
+ * そのタスクが計画のものなら { plan, step } を返す（締め切りのタスクは step: null）。
+ * ステップのタスクに色や印を付けて、他の予定と見分けるために使う
+ */
+export function planInfoFor(item) {
+  if (!item || item.kind !== 'task') return null;
+  if (planIndex.version !== version) {
+    const map = new Map();
+    const add = (ref, info) => {
+      if (ref?.id) map.set(ref.id, info);
+      if (ref?.g) map.set(`g:${ref.g}`, info);
+    };
+    for (const plan of activePlans()) {
+      add(plan.task, { plan, step: null });
+      plan.steps.forEach(step => add(step.task, { plan, step }));
+    }
+    planIndex = { version, map };
+  }
+  return planIndex.map.get(item.id) || (item.google?.id && planIndex.map.get(`g:${item.google.id}`)) || null;
 }
 
 /** Google に送り終わったタスクのIDを計画に書き込む（他の端末からも同じタスクを見つけられるように） */

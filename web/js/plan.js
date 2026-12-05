@@ -1,7 +1,9 @@
 // 締め切りからの逆算（計画）。画面にも保存にも触れない、計算だけの部品。
 //
 // 計画 = 締め切りのあるタスクを、所要時間つきのステップに分けたもの。
-//   { id, title, deadline: 'YYYY-MM-DD', buffer: 余裕の日数, pace: 'even'（締め切りまで均等に）| 'early'（できるだけ早く）,
+//   { id, title, deadline: 'YYYY-MM-DD', buffer: 余裕の日数, pace: 'even'（均等に）| 'early'（できるだけ早く）,
+//     period: { from, until } | null（取り組む期間。null なら今日〜締め切り − 余裕）, days: [曜日 0〜6] | null（作業する曜日）,
+//     asHoliday: 期間中は平日も土日の時間帯で数えるか, maxPerDay: この計画の 1 日の上限（分）| null, color: 色番号,
 //     steps: [{ id, title, minutes, done }], u: 更新時刻, deleted? }
 // 作業できる時間（prefs）と、Google カレンダーの予定で埋まっている時間から、各日の空き時間を求め、
 // 締め切りの早い計画から順に、ステップを前から空き時間へ詰めていく。
@@ -31,43 +33,95 @@ export function fmtMinutes(m) {
 
 export const isHoliday = date => [0, 6].includes(dow(date));
 
+/** 計画ごとの色（ステップのタスクや作業の時間枠を、他の予定と見分けるため）。カレンダーの色と紛れにくい色を選んである */
+export const PLAN_COLORS = ['#7b4fd6', '#0f8b8d', '#d9731a', '#c2417a', '#3f5bd0', '#4f8a2b'];
+export function planColor(plan) {
+  if (Number.isInteger(plan?.color)) return PLAN_COLORS[plan.color % PLAN_COLORS.length];
+  let h = 0;
+  for (const ch of String(plan?.id || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PLAN_COLORS[h % PLAN_COLORS.length];
+}
+
+/** 時間帯の集まり [[開始分, 終了分], …] を、重なりをまとめて並べ直す */
+function union(list) {
+  const out = [];
+  for (const [s, e] of [...list].filter(([s, e]) => e > s).sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else out.push([s, e]);
+  }
+  return out;
+}
+
 /**
- * その日に作業できる分数。作業時間帯から、予定で埋まっている時間（busy: [[開始分, 終了分], …]）を引く。
- * 今日の分は、いまの時刻より後だけを数える。
+ * その日に作業できる時間帯。作業時間帯から、予定で埋まっている時間（busy）と、ほかの計画にもう割り当てた時間（taken）を除く。
+ * 今日の分は、いまの時刻より後だけ。15 分単位にそろえ、15 分に満たない隙間は使わない。
+ *   asHoliday: 平日でも土日の時間帯で数える（年末年始などの休みの期間向け）
  */
-export function freeMinutes(date, prefs, busy, { today, nowMin } = {}) {
-  const [from, to] = (isHoliday(date) ? prefs.holiday : prefs.weekday).map(toMin);
+export function freeSlots(date, prefs, busy, { today, nowMin, asHoliday = false, taken = [] } = {}) {
+  const [from, to] = (asHoliday || isHoliday(date) ? prefs.holiday : prefs.weekday).map(toMin);
   let start = from;
   if (date === today && nowMin != null) start = Math.max(start, Math.ceil(nowMin / SLOT) * SLOT);
-  if (to <= start) return 0;
-  // 予定どうしの重なりをまとめてから、作業時間帯と重なる分を引く
-  const merged = [];
-  for (const [s, e] of [...busy].sort((a, b) => a[0] - b[0])) {
-    const last = merged[merged.length - 1];
-    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
-    else merged.push([s, e]);
+  const blocked = union([...busy, ...taken]);
+  const slots = [];
+  let cur = start;
+  for (const [s, e] of [...blocked, [to, to]]) {
+    const a = Math.ceil(Math.max(cur, start) / SLOT) * SLOT;
+    const z = Math.floor(Math.min(s, to) / SLOT) * SLOT;
+    if (z - a >= SLOT) slots.push([a, z]);
+    cur = Math.max(cur, e);
+    if (cur >= to) break;
   }
-  let free = to - start;
-  for (const [s, e] of merged) free -= Math.max(0, Math.min(e, to) - Math.max(s, start));
-  return Math.max(0, Math.floor(free / SLOT) * SLOT);
+  return slots;
 }
+
+/** その日に作業できる分数（freeSlots の合計） */
+export function freeMinutes(date, prefs, busy, opts = {}) {
+  return freeSlots(date, prefs, busy, opts).reduce((a, [s, e]) => a + e - s, 0);
+}
+
+/**
+ * 計画が作業する期間。
+ *   期間を指定した計画（period）: 指定した開始日〜終了日（締め切りより後にはしない）。足りなくても期間の外には出さない
+ *   おまかせ: 今日〜「締め切り − 余裕」。足りなければ締め切りまで使う
+ * 戻り値: { from, until: 目標の最終日, hardEnd: どうしても足りないときに使ってよい最終日, fixed: 期間を指定したか }
+ */
+export function planWindow(plan, today) {
+  if (plan.period?.from && plan.period?.until) {
+    const until = plan.period.until < plan.deadline ? plan.period.until : plan.deadline;
+    return { from: plan.period.from > today ? plan.period.from : today, until, hardEnd: until, fixed: true };
+  }
+  return { from: today, until: addDays(plan.deadline, -Math.max(0, plan.buffer || 0)), hardEnd: plan.deadline, fixed: false };
+}
+
+/** その日に作業してよいか（曜日の指定） */
+export const workDay = (plan, date) => !Array.isArray(plan.days) || !plan.days.length || plan.days.includes(dow(date));
 
 /**
  * すべての計画をまとめて割り当てる（同じ日の空き時間を、複数の計画で取り合わないように）。
  *   plans:  有効な計画の一覧
  *   busyOn: date => その日の予定の時間帯 [[開始分, 終了分], …]
  *   isDone: (plan, step) => そのステップが終わっているか（タスクの完了状態を見る）
- * 戻り値: { byPlan: { 計画ID: 結果 }, byDate: { 日付: [{ planId, stepId, minutes }] } }
+ * 戻り値: { byPlan: { 計画ID: 結果 }, byDate: { 日付: [{ planId, stepId, minutes, start, end }] } }
+ *   start / end は作業する時間帯（分）。ひと続きの空き時間ごとに 1 件
  *   結果 = { steps: [{ id, finish: 完了予定日 | null, minutes, done, percent: そこまでで全体の何 % か }],
  *            remaining: 残りの分, total, done: 終わった分, shortage: 間に合わない分, usesBuffer: 余裕の日まで使うか,
- *            overdue: 締め切りを過ぎているか }
+ *            overdue: 締め切りを過ぎているか, window: planWindow の結果 }
  */
 export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PREFS, busyOn = () => [], isDone = (p, s) => !!s.done }) {
-  const capacity = new Map();
-  const used = new Map();
-  const capOf = date => {
-    if (!capacity.has(date)) capacity.set(date, Math.min(freeMinutes(date, prefs, busyOn(date), { today, nowMin }), prefs.maxPerDay));
-    return capacity.get(date) - (used.get(date) || 0);
+  const busyCache = new Map();
+  const takenOn = new Map(); // 日付 → すでに割り当てた時間帯
+  const usedOn = new Map(); // 日付 → すでに割り当てた分数
+  const busyOf = date => {
+    if (!busyCache.has(date)) busyCache.set(date, busyOn(date));
+    return busyCache.get(date);
+  };
+  /** その計画から見た、その日の空き時間帯と、割り当ててよい分数 */
+  const availOf = (plan, date) => {
+    const slots = freeSlots(date, prefs, busyOf(date), { today, nowMin, asHoliday: !!plan.asHoliday, taken: takenOn.get(date) || [] });
+    const limit = (plan.maxPerDay || prefs.maxPerDay) - (usedOn.get(date) || 0);
+    const free = slots.reduce((a, [s, e]) => a + e - s, 0);
+    return { slots, cap: Math.max(0, Math.min(free, limit)) };
   };
   const byPlan = {};
   const byDate = {};
@@ -78,20 +132,20 @@ export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PRE
     const total = steps.reduce((a, s) => a + s.minutes, 0);
     const doneMin = steps.filter(s => s.done).reduce((a, s) => a + s.minutes, 0);
     const overdue = plan.deadline < today;
-    const last = addDays(plan.deadline, -Math.max(0, plan.buffer || 0));
+    const win = planWindow(plan, today);
     let usesBuffer = false;
     let shortage = 0;
 
     const pending = steps.filter(s => !s.done && s.minutes > 0);
     const need = pending.reduce((a, s) => a + s.minutes, 0);
 
-    // 進め方が「均等」なら、「締め切り − 余裕」までの各日に、空き時間に比例して作業を配る（1 日あたりの目安 = quota）。
+    // 進め方が「均等」なら、期間内の作業する日に、空き時間に比例して作業を配る（1 日あたりの目安 = quota）。
     // 空き時間より作業が多いときや「できるだけ早く」のときは、目安を決めずに空き時間いっぱいまで詰める
     const quota = new Map();
     if (plan.pace !== 'early' && !overdue) {
       const days = [];
-      for (let d = today; d <= last; d = addDays(d, 1)) days.push(d);
-      const caps = days.map(capOf);
+      for (let d = win.from; d <= win.until; d = addDays(d, 1)) if (workDay(plan, d)) days.push(d);
+      const caps = days.map(d => availOf(plan, d).cap);
       const sum = caps.reduce((a, c) => a + c, 0);
       if (need > 0 && need < sum) {
         let cum = 0;
@@ -105,32 +159,47 @@ export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PRE
         });
       }
     }
-    const taken = new Map();
+    const mine = new Map(); // この計画がその日にもう使った分
 
-    // 前のステップから順に、今日から空いている日へ詰める。まずは「締め切り − 余裕」まで、足りなければ締め切りまで
-    let date = today;
+    /** その日の空き時間帯の早いほうから、minutes 分を割り当てる */
+    const take = (date, step, minutes) => {
+      const { slots } = availOf(plan, date);
+      let left = minutes;
+      for (const [s, e] of slots) {
+        if (left <= 0) break;
+        const len = Math.min(e - s, left);
+        (byDate[date] ||= []).push({ planId: plan.id, stepId: step.id, minutes: len, start: s, end: s + len });
+        takenOn.set(date, [...(takenOn.get(date) || []), [s, s + len]]);
+        usedOn.set(date, (usedOn.get(date) || 0) + len);
+        mine.set(date, (mine.get(date) || 0) + len);
+        left -= len;
+      }
+      return minutes - left;
+    };
+
+    // 前のステップから順に、期間の初日から空いている日へ詰める。
+    // おまかせのときは、まず「締め切り − 余裕」まで、足りなければ締め切りまで使う
+    let date = win.from;
     for (const step of pending) {
       let left = step.minutes;
-      while (left > 0 && date <= plan.deadline && !overdue) {
-        let avail = capOf(date);
-        if (quota.size) avail = Math.min(avail, (quota.get(date) || 0) - (taken.get(date) || 0));
-        if (avail > 0) {
-          const take = Math.min(avail, left);
-          used.set(date, (used.get(date) || 0) + take);
-          taken.set(date, (taken.get(date) || 0) + take);
-          (byDate[date] ||= []).push({ planId: plan.id, stepId: step.id, minutes: take });
-          left -= take;
-          if (date > last) usesBuffer = true;
-          if (left === 0) {
-            step.finish = date;
-            break;
+      while (left > 0 && date <= win.hardEnd && !overdue) {
+        if (workDay(plan, date)) {
+          let avail = availOf(plan, date).cap;
+          if (quota.size) avail = Math.min(avail, (quota.get(date) || 0) - (mine.get(date) || 0));
+          if (avail > 0) {
+            left -= take(date, step, Math.min(avail, left));
+            if (date > win.until) usesBuffer = true;
+            if (left === 0) {
+              step.finish = date;
+              break;
+            }
           }
         }
         date = addDays(date, 1);
       }
       if (left > 0) {
         shortage += left;
-        step.finish = overdue ? today : plan.deadline; // 間に合わない分は、締め切り（過ぎていれば今日）までに
+        step.finish = overdue ? today : win.hardEnd; // 間に合わない分は、期間の最終日（締め切りを過ぎていれば今日）までに
       }
     }
 
@@ -140,7 +209,7 @@ export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PRE
       sum += step.minutes;
       step.percent = total ? Math.round((sum / total) * 100) : 100;
     }
-    byPlan[plan.id] = { steps, total, done: doneMin, remaining: total - doneMin, shortage, usesBuffer, overdue };
+    byPlan[plan.id] = { steps, total, done: doneMin, remaining: total - doneMin, shortage, usesBuffer, overdue, window: win };
   }
   return { byPlan, byDate };
 }

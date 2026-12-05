@@ -440,6 +440,43 @@ textarea.f-desc { height: auto; padding: 8px 9px; resize: vertical; line-height:
   .plan-step .icon-btn { width: 30px; flex: none; }
 }
 
+/* ---- 計画の作業と、他の予定との見分け ---- */
+.plan-tag { flex: none; display: inline-block; padding: 0 6px; border-radius: 99px; background: var(--pc, #7b4fd6); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 17px; letter-spacing: 0.02em; }
+.task-row.plan-task { box-shadow: inset 3px 0 0 var(--pc); }
+.chip.chip-plan { border: 1px dashed var(--c); background: color-mix(in srgb, var(--c) 10%, var(--surface)); }
+.chip.chip-plan .chip-check { border-color: var(--c); }
+.day .chip.chip-plan { border: 0; background: transparent; box-shadow: 0 0 0 1.5px var(--c); } /* スマホの月表示（点）では輪っか */
+.wk-work {
+  position: absolute; left: 1px; right: 2px; z-index: 1; overflow: hidden; cursor: pointer;
+  display: flex; flex-direction: column; gap: 1px; padding: 2px 5px;
+  border: 1.5px dashed var(--pc); border-radius: 6px; font-size: 11.5px; line-height: 1.3;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--pc) 16%, var(--surface)) 0 6px, color-mix(in srgb, var(--pc) 6%, var(--surface)) 6px 12px);
+}
+.wk-work:hover { z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); }
+.wk-work.short { flex-direction: row; align-items: center; gap: 6px; padding-top: 0; padding-bottom: 0; }
+.wk-work-title { display: flex; align-items: center; gap: 4px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wk-work .plan-tag { font-size: 9.5px; line-height: 14px; padding: 0 4px; }
+.plan-work { box-shadow: inset 3px 0 0 var(--pc); }
+.plan-work .row-time { min-width: 86px; }
+.plan-card { box-shadow: inset 4px 0 0 var(--pc); }
+.plan-period { font-size: 12.5px; color: var(--muted); }
+.plan-days-pick { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.plan-day { width: 34px; height: 30px; padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 13px; }
+.plan-day.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.plan-holiday { white-space: normal; font-size: 13px; }
+.plan-days { font-size: 12.5px; }
+.plan-days summary { cursor: pointer; color: var(--muted); }
+.plan-days ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.plan-days li { display: grid; grid-template-columns: auto auto 1fr; gap: 10px; align-items: baseline; padding: 3px 8px; border-radius: 6px; background: var(--surface-2); }
+.plan-days li.empty { display: block; background: none; }
+.plan-times { font-variant-numeric: tabular-nums; color: var(--text); }
+.plan-days .plan-what { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 640px) {
+  .plan-days li { grid-template-columns: auto 1fr; }
+  .plan-days .plan-what { grid-column: 1 / -1; }
+  .plan-work .row-time { min-width: 0; }
+}
+
 /* ---- 今日の一覧（today.html。小さな窓に置いておく用） ---- */
 .app.widget { max-width: 560px; margin: 0 auto; background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .topbar.widget-bar { height: 48px; flex-wrap: nowrap; padding: 0 8px 0 14px; gap: 8px; }

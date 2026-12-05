@@ -1,6 +1,7 @@
 // 各ビューで共通して使う部品。
 import { h } from './dom.js';
-import { state, setNote, hasNote, toggleDone, createItem, updateItem, findItem } from './store.js';
+import { state, setNote, hasNote, toggleDone, createItem, updateItem, findItem, planInfoFor } from './store.js';
+import { planColor } from './plan.js';
 import { shiftDates } from './model.js';
 import { fmtMD, today } from './dates.js';
 import { openItemDialog } from './dialogs.js';
@@ -77,15 +78,25 @@ export const timeLabel = (item, date) => {
   return `${item.startTime}–${item.endTime}`;
 };
 
+/** 計画のタスクに付ける印（「作業」= 計画のステップ、「締切」= 計画の元になったタスク） */
+export function PlanTag(item) {
+  const info = planInfoFor(item);
+  if (!info) return null;
+  return h('span', { class: 'plan-tag', style: { '--pc': planColor(info.plan) }, title: `計画「${info.plan.title}」` }, info.step ? '作業' : '締切');
+}
+
 export function TaskRow(item, { showDate = false, date = item.date } = {}) {
+  const info = planInfoFor(item);
   return h(
     'div',
     {
-      class: `row task-row${item.done ? ' done' : ''}`,
+      class: `row task-row${item.done ? ' done' : ''}${info ? ' plan-task' : ''}`,
+      style: info ? { '--pc': planColor(info.plan) } : null,
       ...dragSource(item, date),
       onclick: () => openItemDialog({ item }),
     },
     Check(item),
+    PlanTag(item),
     h('span', { class: 'row-title' }, item.title),
     showDate && item.date ? h('span', { class: `row-date${!item.done && item.date < today() ? ' late' : ''}` }, fmtMD(item.date)) : null,
     PendingMark(item),

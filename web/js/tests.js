@@ -241,6 +241,19 @@ function pureTests() {
     P.planStatus(sch.byPlan.A, { today: '2026-12-07', savedFinish: { a1: '2026-12-06' } }),
     P.planStatus(P.schedulePlans([planA], { ...opts, isDone: () => true }).byPlan.A, { today: '2026-12-07' }),
   ], ['ok', 'tight', 'late', 'done']);
+  // 時間枠・期間・曜日
+  eq('逆算: 空いている時間帯（15 分単位）', P.freeSlots('2026-12-07', prefs, [[19 * 60, 20 * 60 + 10]]), [[18 * 60, 19 * 60], [20 * 60 + 15, 23 * 60]]);
+  const winter = { id: 'W', title: '冬休み課題', deadline: '2027-01-08', period: { from: '2026-12-28', until: '2026-12-31' }, asHoliday: true, maxPerDay: 300, steps: [{ id: 'w1', minutes: 600 }] };
+  const ws = P.schedulePlans([winter], { today: '2026-12-07', prefs });
+  eq('期間指定: 指定した期間だけで、休みの時間帯（朝 10 時から）で均等に', [Object.keys(ws.byDate).sort(), ws.byDate['2026-12-28'][0].start, ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'].map(d => ws.byDate[d].reduce((a, w) => a + w.minutes, 0)), ws.byPlan.W.steps[0].finish], [['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'], 600, [150, 150, 150, 150], '2026-12-31']);
+  const tightPeriod = P.schedulePlans([{ id: 'X', deadline: '2027-01-08', period: { from: '2026-12-28', until: '2026-12-29' }, steps: [{ id: 'x1', minutes: 600 }] }], { today: '2026-12-07', prefs }).byPlan.X;
+  eq('期間指定: 足りなくても期間の外には出さず、足りない分を知らせる', [tightPeriod.shortage, tightPeriod.steps[0].finish, P.planStatus(tightPeriod, { today: '2026-12-07' })], [240, '2026-12-29', 'short']);
+  const weekend = P.schedulePlans([{ id: 'Y', deadline: '2026-12-20', pace: 'early', days: [6, 0], steps: [{ id: 'y1', minutes: 120 }] }], { today: '2026-12-07', prefs });
+  eq('曜日指定: 土日だけに割り当てる', [Object.keys(weekend.byDate), weekend.byDate['2026-12-12'][0].start, weekend.byPlan.Y.steps[0].finish], [['2026-12-12'], 600, '2026-12-12']);
+  const shared = P.schedulePlans([planA, planB], { ...opts, busyOn: d => (d === '2026-12-09' ? [[18 * 60 + 30, 19 * 60]] : []) });
+  const day9 = shared.byDate['2026-12-09'].map(w => [w.start, w.end]).sort((a, b) => a[0] - b[0]);
+  eq('時間枠: 予定を避け、計画どうしで重ならない', [day9.every(([a, z], i) => i === 0 || a >= day9[i - 1][1]), day9.some(([a, z]) => a < 19 * 60 && z > 18 * 60 + 30)], [true, false]);
+  eq('計画の色', [P.planColor({ color: 1 }), P.planColor({ id: 'abc' }) === P.planColor({ id: 'abc' })], [P.PLAN_COLORS[1], true]);
   eq('逆算: 時間の表示', [P.fmtMinutes(45), P.fmtMinutes(120), P.fmtMinutes(90)], ['45分', '2時間', '1時間30分']);
   const pm = P.mergePlans(
     { plans: { x: { id: 'x', u: 200, deadline: '2026-12-10', steps: [], title: '手元が新しい' }, y: { id: 'y', u: 100, deadline: '2026-12-10', steps: [], title: '古い' } }, prefs: { ...prefs, u: 5 } },

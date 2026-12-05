@@ -6,6 +6,8 @@ import { daySegments, layoutSegments } from '../model.js';
 import { NoteBox, dragSource, dropTarget, timeLabel } from '../ui.js';
 import { Chip } from './month.js';
 import { openItemDialog } from '../dialogs.js';
+import { planWorkOn, openPlanDialog } from './plans.js';
+import { planColor } from '../plan.js';
 
 export const HOUR = 46; // 1 時間の高さ(px)。style.css の --hour と合わせる
 
@@ -134,6 +136,24 @@ function DayColumn(d, isToday) {
         },
         h('span', { class: 'wk-event-title' }, item.title),
         h('span', { class: 'wk-event-time' }, timeLabel(item, d)),
+      );
+    }),
+    // 計画の作業（予定を避けて割り当てた時間枠）。斜線模様で、普通の予定と見分けられるようにする
+    planWorkOn(d).map(w => {
+      const height = Math.max(((w.end - w.start) / 60) * HOUR, 20) - 2;
+      return h(
+        'div',
+        {
+          class: `wk-work${height < 36 ? ' short' : ''}`,
+          title: `作業: ${w.plan.title}：${w.step.title}（${minToTime(w.start)}–${minToTime(w.end)}）`,
+          style: { '--pc': planColor(w.plan), top: `${(w.start / 60) * HOUR}px`, height: `${height}px` },
+          onclick: e => {
+            e.stopPropagation();
+            openPlanDialog({ plan: w.plan });
+          },
+        },
+        h('span', { class: 'wk-work-title' }, h('span', { class: 'plan-tag' }, '作業'), `${w.plan.title}：${w.step.title}`),
+        h('span', { class: 'wk-event-time' }, `${minToTime(w.start)}–${minToTime(w.end)}`),
       );
     }),
     isToday ? h('div', { class: 'wk-now', style: { top: `${((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR}px` } }) : null,

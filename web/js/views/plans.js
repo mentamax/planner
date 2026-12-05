@@ -2,10 +2,10 @@
 // 計算は plan.js。ここでは、ステップを Google ToDo のタスク（期限 = そのステップを終える目安の日）として作り、
 // 他の画面（月・週・タスク）やカレンダーにもそのまま出るようにする。
 import { h } from '../dom.js';
-import { state, itemsOn, createItem, updateItem, deleteItem, restoreItem, activePlans, savePlan, removePlan, savePlanPrefs, findPlanTask } from '../store.js';
-import { today, addDays, fmtDay, fmtMD } from '../dates.js';
+import { state, stateVersion, itemsOn, createItem, updateItem, deleteItem, restoreItem, activePlans, savePlan, removePlan, savePlanPrefs, findPlanTask } from '../store.js';
+import { today, addDays, fmtDay, fmtMD, minToTime, WD, dow } from '../dates.js';
 import { daySegments } from '../model.js';
-import { schedulePlans, freeMinutes, planStatus, fmtMinutes, daysLeft, STATUS_TEXT, DEFAULT_PREFS } from '../plan.js';
+import { schedulePlans, freeMinutes, planWindow, workDay, planColor, PLAN_COLORS, planStatus, fmtMinutes, daysLeft, STATUS_TEXT, DEFAULT_PREFS } from '../plan.js';
 import { openModal, Field } from '../dialogs.js';
 import { Check, icon, toast } from '../ui.js';
 import { ProgressBar } from './board.js';
@@ -26,11 +26,53 @@ const busyOn = date =>
   ).map(seg => [seg.s, seg.e]);
 
 /** すべての計画を割り当てる。draft を渡すと、同じIDの計画をそれに置き換えて計算する（作成中のプレビュー用） */
+let cached = { key: '', result: null };
 export function computeSchedule(draft = null, prefs = state.planPrefs) {
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  // 画面のあちこち（今日・週・計画の一覧）から呼ばれるので、状態と時刻（分）が同じあいだは結果を使い回す
+  const key = `${stateVersion()}|${today()}|${nowMin}`;
+  if (!draft && cached.key === key) return cached.result;
   const plans = activePlans().filter(p => !draft || p.id !== draft.id);
   if (draft) plans.push(draft);
-  const now = new Date();
-  return schedulePlans(plans, { today: today(), nowMin: now.getHours() * 60 + now.getMinutes(), prefs, busyOn, isDone: isStepDone });
+  const result = schedulePlans(plans, { today: today(), nowMin, prefs, busyOn, isDone: isStepDone });
+  if (!draft) cached = { key, result };
+  return result;
+}
+
+/** その日に割り当てた作業の時間枠（週表示の時間軸に出す）。[{ plan, step, start, end, minutes }] */
+export function planWorkOn(date) {
+  if (!activePlans().length || date < today()) return [];
+  return (computeSchedule().byDate[date] || [])
+    .map(w => {
+      const plan = state.plans[w.planId];
+      const step = plan?.steps.find(s => s.id === w.stepId);
+      return step ? { ...w, plan, step } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.start - b.start);
+}
+
+const range = w => `${minToTime(w.start)}–${minToTime(w.end)}`;
+/** 続いている時間枠（ステップの切り替わりで分かれたもの）を 1 つにまとめる */
+const joinRanges = list =>
+  [...list]
+    .sort((a, b) => a.start - b.start)
+    .reduce((out, w) => {
+      const last = out[out.length - 1];
+      if (last && last.end === w.start) last.end = w.end;
+      else out.push({ start: w.start, end: w.end });
+      return out;
+    }, []);
+/** 曜日の並び（月曜始まり） */
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const daysLabel = days => (!days?.length || days.length === 7 ? '毎日' : WEEK_ORDER.filter(d => days.includes(d)).map(d => WD[d]).join('・'));
+
+/** まだ使っていない色を選ぶ（同時に進む計画どうしが同じ色にならないように） */
+function nextColor() {
+  const used = new Set(activePlans().map(p => p.color));
+  for (let i = 0; i < PLAN_COLORS.length; i++) if (!used.has(i)) return i;
+  return activePlans().length % PLAN_COLORS.length;
 }
 
 const savedDue = plan => Object.fromEntries(plan.steps.filter(s => s.due).map(s => [s.id, s.due]));
@@ -112,6 +154,11 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
         deadline: fromTask?.date || addDays(today(), 14),
         buffer: 1,
         pace: 'even',
+        period: null,
+        days: null,
+        asHoliday: false,
+        maxPerDay: null,
+        color: nextColor(),
         steps: [],
         task: fromTask ? { id: fromTask.id, g: fromTask.google?.id || null } : null,
         createdAt: Date.now(),
@@ -145,6 +192,60 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
         { 'aria-label': '余裕', value: String(draft.buffer ?? 1), onchange: e => ((draft.buffer = Number(e.target.value)), update()) },
         [0, 1, 2, 3, 5, 7].map(n => h('option', { value: String(n) }, n ? `締め切りの${n}日前に終える` : '締め切り当日まで使う')),
       );
+
+      // 取り組む期間: おまかせ（今日〜締め切り − 余裕）か、期間を指定するか
+      const t0 = today();
+      const fMode = h(
+        'select',
+        {
+          'aria-label': '取り組む期間',
+          value: draft.period ? 'period' : 'auto',
+          onchange: e => {
+            draft.period = e.target.value === 'period' ? { from: t0 < draft.deadline ? t0 : draft.deadline, until: addDays(draft.deadline, -1) < t0 ? draft.deadline : addDays(draft.deadline, -1) } : null;
+            if (!draft.period) draft.asHoliday = false;
+            fFrom.value = draft.period?.from || '';
+            fUntil.value = draft.period?.until || '';
+            fHoliday.checked = !!draft.asHoliday;
+            update();
+          },
+        },
+        h('option', { value: 'auto' }, 'おまかせ（今日から締め切りまで）'),
+        h('option', { value: 'period' }, '期間を指定する'),
+      );
+      const fFrom = h('input', { type: 'date', 'aria-label': '期間の開始日', value: draft.period?.from || '', oninput: e => e.target.value && draft.period && ((draft.period.from = e.target.value), update()) });
+      const fUntil = h('input', { type: 'date', 'aria-label': '期間の終了日', value: draft.period?.until || '', oninput: e => e.target.value && draft.period && ((draft.period.until = e.target.value), update()) });
+      const fHoliday = h('input', { type: 'checkbox', checked: !!draft.asHoliday, onchange: e => ((draft.asHoliday = e.target.checked), update()) });
+      const fLimit = h(
+        'select',
+        { 'aria-label': 'この計画の 1 日の上限', value: String(draft.maxPerDay || ''), onchange: e => ((draft.maxPerDay = Number(e.target.value) || null), update()) },
+        h('option', { value: '' }, `共通の設定（${fmtMinutes(prefs.maxPerDay)}）`),
+        [60, 120, 180, 240, 300, 360, 480, 600].map(m => h('option', { value: String(m) }, fmtMinutes(m))),
+      );
+      // 作業する曜日（押して切り替え。全部オン = 毎日）
+      const dayButtons = WEEK_ORDER.map(d =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'plan-day',
+            dataset: { day: String(d) },
+            'aria-pressed': 'true',
+            onclick: () => {
+              const on = new Set(draft.days?.length ? draft.days : WEEK_ORDER);
+              if (on.has(d)) on.delete(d);
+              else on.add(d);
+              if (!on.size) return; // 1 つは残す
+              draft.days = on.size === 7 ? null : WEEK_ORDER.filter(x => on.has(x));
+              update();
+            },
+          },
+          WD[d],
+        ),
+      );
+      const rowBuffer = Field('余裕', fBuffer);
+      const rowPeriod = Field('期間', fFrom, h('span', { class: 'dash' }, '〜'), fUntil);
+      const rowHoliday = h('label', { class: 'inline plan-holiday' }, fHoliday, 'この期間は平日も土日と同じ時間帯で作業する（休みの期間向け）');
+      const rowLimit = Field('1日の上限', fLimit);
 
       // 作業できる時間（すべての計画で共通）
       const timeInput = (value, set) => h('input', { type: 'time', step: 900, value, oninput: e => e.target.value && (set(e.target.value), update()) });
@@ -224,29 +325,59 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
       function update(rerenderSteps = false) {
         if (rerenderSteps) renderSteps();
         error.hidden = true;
+        const fixed = !!draft.period;
+        rowBuffer.hidden = fixed;
+        rowPeriod.hidden = !fixed;
+        rowHoliday.hidden = !fixed;
+        rowLimit.hidden = !fixed;
+        dayButtons.forEach(b => {
+          const on = !draft.days?.length || draft.days.includes(Number(b.dataset.day));
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
         const steps = draft.steps.filter(s => s.title.trim() || s.minutes);
-        const res = computeSchedule({ ...draft, steps }, prefs).byPlan[draft.id];
+        const sched = computeSchedule({ ...draft, steps }, prefs);
+        const res = sched.byPlan[draft.id];
         const t = today();
         const status = planStatus(res, { today: t });
-        // 締め切りまでに使える時間（ほかの計画の分は引かない、おおよその量）
+        const win = res.window;
+        // 期間中に使える時間（ほかの計画の分は引かない、おおよその量）
         const now = new Date();
         let free = 0;
-        for (let d = t; d <= draft.deadline; d = addDays(d, 1)) {
-          free += Math.min(prefs.maxPerDay, freeMinutes(d, prefs, busyOn(d), { today: t, nowMin: now.getHours() * 60 + now.getMinutes() }));
+        for (let d = win.from; d <= win.hardEnd; d = addDays(d, 1)) {
+          if (!workDay(draft, d)) continue;
+          const opts = { today: t, nowMin: now.getHours() * 60 + now.getMinutes(), asHoliday: !!draft.asHoliday };
+          free += Math.min(draft.maxPerDay || prefs.maxPerDay, freeMinutes(d, prefs, busyOn(d), opts));
         }
+        // 日ごとの作業（いつ・何時から・どのステップ）
+        const byDay = Object.entries(sched.byDate)
+          .map(([d, list]) => [d, list.filter(w => w.planId === draft.id)])
+          .filter(([, list]) => list.length)
+          .sort(([a], [b]) => (a < b ? -1 : 1));
+        const stepName = id => steps.find(s => s.id === id)?.title || 'ステップ';
+        const SHOW = 8;
+        const periodText = `${fmtDay(win.from)}〜${fmtDay(win.until)}・${daysLabel(draft.days)}${draft.asHoliday ? '・休みの時間帯' : ''}`;
         preview.replaceChildren(
           ...[
+          h('p', { class: 'plan-period' }, `取り組む期間: ${periodText}`),
           h(
             'p',
             { class: `plan-summary status-${status}` },
-            `合計 ${fmtMinutes(res.total)}・${daysLeft(draft.deadline, t)}・使える時間 約${fmtMinutes(free)}`,
+            `合計 ${fmtMinutes(res.total)}・${daysLeft(draft.deadline, t)}・期間中に使える時間 約${fmtMinutes(free)}`,
             h('strong', null, `　${STATUS_TEXT[status]}`),
           ),
           res.shortage
-            ? h('p', { class: 'form-error' }, `締め切りまでに ${fmtMinutes(res.shortage)} 足りません。ステップを減らす、時間を見直す、作業できる時間を増やす、のどれかが必要です。`)
+            ? h(
+                'p',
+                { class: 'form-error' },
+                fixed
+                  ? `指定した期間では ${fmtMinutes(res.shortage)} 足りません。期間を広げる、曜日を増やす、1日の上限を上げる、のどれかが必要です。`
+                  : `締め切りまでに ${fmtMinutes(res.shortage)} 足りません。ステップを減らす、時間を見直す、作業できる時間を増やす、のどれかが必要です。`,
+              )
             : res.usesBuffer
               ? h('p', { class: 'form-hint' }, '余裕として空けておいた日まで使う計画です。')
               : null,
+          fixed && draft.period.until > draft.deadline ? h('p', { class: 'form-hint' }, '期間の終わりが締め切りより後なので、締め切りまでで計算しています。') : null,
           h(
             'ol',
             { class: 'plan-milestones' },
@@ -262,6 +393,27 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
               );
             }),
           ),
+          byDay.length
+            ? h(
+                'details',
+                { class: 'plan-days', open: byDay.length <= 4 },
+                h('summary', null, `日ごとの作業（${byDay.length}日）`),
+                h(
+                  'ul',
+                  null,
+                  byDay.slice(0, SHOW).map(([d, list]) =>
+                    h(
+                      'li',
+                      null,
+                      h('span', { class: 'plan-when' }, fmtDay(d)),
+                      h('span', { class: 'plan-times' }, joinRanges(list).map(range).join('、')),
+                      h('span', { class: 'plan-what' }, [...new Set(list.map(w => stepName(w.stepId)))].join('・')),
+                    ),
+                  ),
+                  byDay.length > SHOW ? h('li', { class: 'empty' }, `ほか ${byDay.length - SHOW} 日`) : null,
+                ),
+              )
+            : null,
           ].filter(Boolean),
         );
       }
@@ -276,6 +428,7 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
         };
         if (!draft.title) return fail('目標を入力してください。');
         if (!draft.steps.length) return fail('ステップを 1 つ以上入力してください。');
+        if (draft.period && (!draft.period.from || !draft.period.until || draft.period.from > draft.period.until)) return fail('期間の開始日と終了日を確認してください。');
         const prefsChanged = JSON.stringify([prefs.weekday, prefs.holiday, prefs.maxPerDay]) !== JSON.stringify([state.planPrefs.weekday, state.planPrefs.holiday, state.planPrefs.maxPerDay]);
         if (prefsChanged) savePlanPrefs({ weekday: prefs.weekday, holiday: prefs.holiday, maxPerDay: prefs.maxPerDay });
         applyPlan(draft, { before: plan });
@@ -295,7 +448,13 @@ export function openPlanDialog({ plan = null, fromTask = null } = {}) {
           },
           h('div', { class: 'dialog-head' }, h('h2', null, isNew ? '締め切りから逆算する' : '計画'), h('button', { type: 'button', class: 'btn icon-btn ghost', 'aria-label': '閉じる', onclick: close }, icon('close'))),
           fTitle,
-          Field('締め切り', fDeadline, fBuffer),
+          Field('締め切り', fDeadline),
+          Field('取り組む期間', fMode),
+          rowBuffer,
+          rowPeriod,
+          rowHoliday,
+          Field('曜日', h('div', { class: 'plan-days-pick', role: 'group', 'aria-label': '作業する曜日' }, dayButtons)),
+          rowLimit,
           Field('進め方', fPace),
           h('h3', { class: 'plan-sub' }, 'やること（上から順に進めます）'),
           stepList,
@@ -344,8 +503,7 @@ const Section = (title, meta, ...content) => h('section', { class: 'today-sec' }
 export function TodayWork(date) {
   const plans = activePlans();
   if (!plans.length || date !== today()) return null;
-  const sched = computeSchedule();
-  const work = sched.byDate[date] || [];
+  const work = [...(computeSchedule().byDate[date] || [])].sort((a, b) => a.start - b.start);
   const total = work.reduce((a, w) => a + w.minutes, 0);
   return Section(
     '今日やる分（計画から）',
@@ -358,10 +516,11 @@ export function TodayWork(date) {
           const item = findPlanTask(step.task);
           return h(
             'div',
-            { class: 'row plan-work', onclick: () => openPlanDialog({ plan }) },
+            { class: 'row plan-work', style: { '--pc': planColor(plan) }, onclick: () => openPlanDialog({ plan }) },
             item ? Check(item) : h('span', { class: 'check' }),
+            h('span', { class: 'plan-tag' }, '作業'),
+            h('span', { class: 'row-time' }, range(w)),
             h('span', { class: 'row-title' }, stepTitle(plan, step)),
-            h('span', { class: 'row-time' }, fmtMinutes(w.minutes)),
           );
         })
       : h('p', { class: 'empty' }, '今日の作業はありません（予定が詰まっている日や、作業時間外は割り当てません）'),
@@ -386,13 +545,16 @@ export function PlanList() {
           const replan = status === 'late' || status === 'short';
           return h(
             'div',
-            { class: 'plan-card', role: 'button', tabIndex: 0, onclick: () => openPlanDialog({ plan }), onkeydown: e => e.key === 'Enter' && openPlanDialog({ plan }) },
+            { class: 'plan-card', style: { '--pc': planColor(plan) }, role: 'button', tabIndex: 0, onclick: () => openPlanDialog({ plan }), onkeydown: e => e.key === 'Enter' && openPlanDialog({ plan }) },
             h(
               'div',
               { class: 'plan-card-head' },
               h('strong', null, plan.title),
               h('span', { class: 'today-meta' }, `${fmtMD(plan.deadline)}締め切り・${daysLeft(plan.deadline, t)}`),
             ),
+            plan.period || plan.days?.length
+              ? h('span', { class: 'plan-period' }, `取り組む期間: ${plan.period ? `${fmtMD(plan.period.from)}〜${fmtMD(plan.period.until)}` : '今日から'}・${daysLabel(plan.days)}`)
+              : null,
             ProgressBar({ done: res.done, total: res.total || 1 }),
             h(
               'div',
