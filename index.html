@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1f2124" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Planner">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <title>Planner</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='5' width='26' height='24' rx='6' fill='%232f6fde'/%3E%3Cpath d='M10 17l4 4 8-9' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app"></div>
+  <div id="overlays"></div>
+  <script>
+    // 公開直後の数分間は、新旧のファイルが混ざって読み込みに失敗することがある。そのときは 1 回だけ自動で読み込み直す
+    addEventListener('error', function (e) {
+      var m = String((e && e.message) || '');
+      if (!/does not provide an export|Importing a module script failed|Failed to fetch dynamically imported module|SyntaxError/.test(m)) return;
+      if (sessionStorage.getItem('planner.reloaded')) return;
+      sessionStorage.setItem('planner.reloaded', '1');
+      document.getElementById('app').innerHTML = '<p style="padding:24px;font:15px sans-serif;color:#7b776d">アプリを更新しています。数秒後に読み込み直します…</p>';
+      setTimeout(function () { location.reload(); }, 4000);
+    });
+    addEventListener('load', function () { setTimeout(function () { sessionStorage.removeItem('planner.reloaded'); }, 15000); });
+  </script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
