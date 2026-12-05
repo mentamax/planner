@@ -1,6 +1,7 @@
 // tests.html から読み込むテスト。Google との通信は、このファイル内の模擬サーバーに差し替えて確かめる。
 import * as D from './dates.js';
 import * as M from './model.js';
+import * as P from './plan.js';
 
 // tests.html?backend で開くと、同梱サーバーが接続を保つ方式（サーバー方式）のテストを走らせる。
 // モジュールは 1 ページにつき 1 回しか初期化されないので、方式ごとにページを分けている。
@@ -212,6 +213,43 @@ function pureTests() {
   eq('手書き: 何もなければ範囲なし', M.inkBounds({ strokes: [] }), null);
   eq('手書き: プレビュー用の線', M.strokePath(line), 'M100 100Q200 100 250 100L300 100');
   eq('消しゴム: 線の途中をなぞっても消える', [M.eraseStrokes([line, far], 150, 105, 10).length, M.eraseStrokes([line, far], 150, 105, 10)[0] === far], [1, true]);
+  // 締め切りからの逆算（2026-12-07 は月曜日）
+  const prefs = { ...P.DEFAULT_PREFS }; // 平日 18:00〜23:00、土日 10:00〜22:00
+  eq('逆算: 平日の空き時間', P.freeMinutes('2026-12-07', prefs, []), 300);
+  eq('逆算: 予定の時間を引く（重なりは 1 回だけ）', [P.freeMinutes('2026-12-07', prefs, [[19 * 60, 20 * 60]]), P.freeMinutes('2026-12-07', prefs, [[17 * 60, 18 * 60 + 30], [18 * 60 + 15, 19 * 60]])], [240, 240]);
+  eq('逆算: 今日はいまの時刻より後だけ', P.freeMinutes('2026-12-07', prefs, [], { today: '2026-12-07', nowMin: 20 * 60 + 10 }), 165);
+  eq('逆算: 土日は別の時間帯', P.freeMinutes('2026-12-05', prefs, []), 720);
+  const opts = { today: '2026-12-07', prefs: { ...prefs, maxPerDay: 120 } };
+  const planA = { id: 'A', title: 'A', deadline: '2026-12-10', buffer: 1, pace: 'early', steps: [{ id: 'a1', minutes: 120 }, { id: 'a2', minutes: 120 }, { id: 'a3', minutes: 60 }] };
+  const planB = { id: 'B', title: 'B', deadline: '2026-12-11', buffer: 0, pace: 'early', steps: [{ id: 'b1', minutes: 120 }] };
+  const sch = P.schedulePlans([planB, planA], opts);
+  eq('逆算: 締め切りの早い計画から、前のステップから詰める', sch.byPlan.A.steps.map(x => [x.finish, x.percent]), [['2026-12-07', 40], ['2026-12-08', 80], ['2026-12-09', 100]]);
+  eq('逆算: 同じ日の空き時間は計画どうしで分け合う', [sch.byPlan.B.steps[0].finish, sch.byDate['2026-12-09'].map(w => `${w.planId}:${w.minutes}`)], ['2026-12-10', ['A:60', 'B:60']]);
+  const even = P.schedulePlans([{ ...planA, pace: 'even' }], opts);
+  eq('逆算: 均等に進める（空き時間に比例して毎日少しずつ）', [even.byPlan.A.steps.map(x => x.finish), ['2026-12-07', '2026-12-08', '2026-12-09'].map(d => even.byDate[d].reduce((a, w) => a + w.minutes, 0))], [['2026-12-08', '2026-12-09', '2026-12-09'], [105, 105, 90]]);
+  const short = P.schedulePlans([{ id: 'C', deadline: '2026-12-08', buffer: 0, steps: [{ id: 'c1', minutes: 600 }] }], opts).byPlan.C;
+  eq('逆算: 間に合わない分を知らせる', [short.shortage, short.steps[0].finish], [360, '2026-12-08']);
+  const tight = P.schedulePlans([{ id: 'D', deadline: '2026-12-09', buffer: 1, steps: [{ id: 'd1', minutes: 300 }] }], opts).byPlan.D;
+  eq('逆算: 余裕の日まで使うときは知らせる', [tight.usesBuffer, tight.shortage, tight.steps[0].finish], [true, 0, '2026-12-09']);
+  const partly = P.schedulePlans([planA], { ...opts, isDone: (p, st) => st.id === 'a1' }).byPlan.A;
+  eq('逆算: 終わったステップは飛ばして、残りを今日から', [partly.done, partly.remaining, partly.steps.map(x => x.finish)], [120, 180, [null, '2026-12-07', '2026-12-08']]);
+  const late = P.schedulePlans([{ id: 'E', deadline: '2026-12-01', buffer: 0, steps: [{ id: 'e1', minutes: 60 }] }], opts).byPlan.E;
+  eq('逆算: 締め切りを過ぎた計画', [late.overdue, late.shortage, P.planStatus(late, { today: '2026-12-07' })], [true, 60, 'short']);
+  eq('逆算: 状態の判定', [
+    P.planStatus(sch.byPlan.A, { today: '2026-12-07' }),
+    P.planStatus(tight, { today: '2026-12-07' }),
+    P.planStatus(sch.byPlan.A, { today: '2026-12-07', savedFinish: { a1: '2026-12-06' } }),
+    P.planStatus(P.schedulePlans([planA], { ...opts, isDone: () => true }).byPlan.A, { today: '2026-12-07' }),
+  ], ['ok', 'tight', 'late', 'done']);
+  eq('逆算: 時間の表示', [P.fmtMinutes(45), P.fmtMinutes(120), P.fmtMinutes(90)], ['45分', '2時間', '1時間30分']);
+  const pm = P.mergePlans(
+    { plans: { x: { id: 'x', u: 200, deadline: '2026-12-10', steps: [], title: '手元が新しい' }, y: { id: 'y', u: 100, deadline: '2026-12-10', steps: [], title: '古い' } }, prefs: { ...prefs, u: 5 } },
+    { version: 1, plans: { x: { id: 'x', u: 150, deadline: '2026-12-10', steps: [], title: '古い' }, y: { id: 'y', u: 300, deleted: true }, z: { id: 'z', u: 50, deadline: '2026-12-12', steps: [], title: '他の端末' }, bad: { u: 9 } }, prefs: { ...prefs, maxPerDay: 60, u: 9 } },
+    1000, // 「いま」をどの記録とも近い時刻にする（古い削除記録の片付けと区別するため）
+  );
+  eq('計画の同期: 半年前に消した記録は片付ける', 'y' in P.mergePlans({ plans: {} }, { version: 1, plans: { y: { id: 'y', u: 1, deleted: true } } }, 200 * 86400_000).doc.plans, false);
+  eq('計画の同期: 新しいほうへそろえる・消したことも伝わる', [pm.incoming.plans.map(x => x.id).sort(), pm.doc.plans.x.title, pm.doc.plans.y.deleted, 'bad' in pm.doc.plans, pm.incoming.prefs?.maxPerDay, pm.upload], [['y', 'z'], '手元が新しい', true, false, 60, true]);
+
   // 書き終えた線の整形: 揺れは減らし、端と角は動かさない
   const zig = []; for (let i = 0; i <= 20; i++) zig.push(1000 + i * 15, 1000 + (i % 2 ? 6 : -6), 30); // 横線に上下 ±0.6 の揺れ
   const sm = M.smoothStroke(zig);
@@ -378,6 +416,26 @@ async function syncTests() {
   await Ink.saveInk({ ...(await Ink.loadInk(inkKey)), strokes: [], u: Date.now() + 120_000 });
   await Sync.syncNow();
   eq('全部消したことも伝わる', [inkFile().doc.strokes.length, S.hasInk(inkKey)], [0, false]);
+
+  // 締め切りからの逆算: ステップがタスクになり、計画は他の端末と同期される
+  const PV = await import('./views/plans.js');
+  const deadline = D.addDays(t, 10);
+  PV.applyPlan({ id: 'plan-1', title: 'レポート', deadline, buffer: 1, steps: [{ id: 's1', title: '調べる', minutes: 60 }, { id: 's2', title: '書く', minutes: 90 }], task: null, createdAt: 1 });
+  const stepItems = state.items.filter(i => i.title.startsWith('レポート：'));
+  eq('逆算: 締め切りのタスクとステップのタスクを作る', [state.items.some(i => i.title === 'レポート' && i.date === deadline), stepItems.map(i => i.title).sort(), stepItems.every(i => i.date >= t && i.date <= deadline)], [true, ['レポート：書く', 'レポート：調べる'], true]);
+  await Sync.syncNow();
+  const plansFile = () => [...server.drive.files.values()].find(f => f.name === 'planner-plans.json');
+  const remotePlan = () => plansFile()?.doc.plans['plan-1'];
+  eq('逆算: ステップのタスクは Google ToDo に送られ、計画はドライブに保存される', [[...myTasks.values()].filter(x => x.title?.startsWith('レポート')).length, !!remotePlan(), remotePlan()?.steps.every(st => st.task?.g)], [3, true, true]);
+  const firstStep = S.findPlanTask(state.plans['plan-1'].steps[0].task);
+  S.toggleDone(firstStep.id);
+  eq('逆算: ステップのタスクを完了にすると進み具合に反映', PV.computeSchedule().byPlan['plan-1'].done, 60);
+  const fromOther = structuredClone(remotePlan());
+  fromOther.title = 'レポート（他の端末で変更）';
+  fromOther.u = Date.now() + 60_000;
+  plansFile().doc.plans['plan-1'] = fromOther;
+  await Sync.syncNow();
+  eq('逆算: 他の端末で変えた計画を取り込む', state.plans['plan-1'].title, 'レポート（他の端末で変更）');
 
   // 接続切れ
   server.unauthorized = true;

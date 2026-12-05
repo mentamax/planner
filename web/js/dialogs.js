@@ -5,8 +5,9 @@ import { connect, disconnect, syncNow, saveSecret, usingBackend } from './sync.j
 import { redirectUri } from './google.js';
 import { addDays, diffDays, timeToMin, minToTime, today, toHM } from './dates.js';
 import { icon, toast } from './ui.js';
+import { openPlanDialog, planForTask } from './views/plans.js';
 
-function openModal(build, { wide = false } = {}) {
+export function openModal(build, { wide = false } = {}) {
   let cleanup = null;
   const overlay = h('div', { class: 'overlay', onmousedown: e => e.target === overlay && close() });
   const onKey = e => {
@@ -28,7 +29,7 @@ function openModal(build, { wide = false } = {}) {
   return close;
 }
 
-const Field = (label, ...controls) =>
+export const Field = (label, ...controls) =>
   h('div', { class: 'field' }, h('span', { class: 'field-label' }, label), h('div', { class: 'field-body' }, controls));
 
 function defaultTimes() {
@@ -203,6 +204,23 @@ export function openItemDialog({ item = null, defaults = {} } = {}) {
         'div',
         { class: 'dialog-foot' },
         !isNew && !ro ? h('button', { type: 'button', class: 'btn danger', onclick: remove }, icon('trash', 16), '削除') : null,
+        // 締め切りのあるタスクから、ステップに分けて逆算する
+        !isNew && !ro && base.kind === 'task' && base.date && !base.done
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn',
+                onclick: () => {
+                  const existing = planForTask(item);
+                  close();
+                  openPlanDialog(existing ? { plan: existing } : { fromTask: item });
+                },
+              },
+              icon('calendar', 16),
+              planForTask(item) ? '計画を開く' : '逆算して計画する',
+            )
+          : null,
         base.google?.htmlLink
           ? h('a', { class: 'btn ghost', href: base.google.htmlLink, target: '_blank', rel: 'noopener noreferrer' }, icon('link', 16), 'Google で開く')
           : null,

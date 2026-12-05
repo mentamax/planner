@@ -402,6 +402,44 @@ textarea.f-desc { height: auto; padding: 8px 9px; resize: vertical; line-height:
 .view-today .main { overflow-y: auto; background: var(--surface); }
 .today-wrap { max-width: 760px; margin: 0 auto; }
 
+/* ---- 計画（締め切りからの逆算） ---- */
+.plan-form .dialog-head h2 { font-size: 17px; }
+.plan-sub { margin: 6px 0 0; font-size: 12.5px; font-weight: 650; color: var(--muted); }
+.plan-steps { display: grid; gap: 6px; }
+.plan-step { display: flex; align-items: center; gap: 6px; }
+.plan-step input[type="text"] { flex: 1 1 0; min-width: 0; }
+.plan-step.done input { color: var(--muted); text-decoration: line-through; }
+.plan-step-no { flex: none; width: 20px; text-align: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.plan-hours { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.plan-hours input { width: 64px; height: 34px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); text-align: right; }
+.plan-prefs { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--surface-2); font-size: 13px; }
+.plan-prefs summary { cursor: pointer; color: var(--muted); }
+.plan-prefs .field { margin-top: 8px; }
+.plan-preview { display: grid; gap: 6px; }
+.plan-summary { font-size: 13px; }
+.plan-summary.status-ok strong, .plan-status.status-ok, .plan-status.status-done { color: var(--ok); }
+.plan-summary.status-tight strong, .plan-status.status-tight { color: #b07a00; }
+.plan-summary.status-short strong, .plan-summary.status-late strong, .plan-status.status-short, .plan-status.status-late { color: var(--danger); }
+.plan-milestones { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.plan-milestones li { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; padding: 5px 8px; border-radius: 7px; background: var(--surface-2); font-size: 13px; }
+.plan-milestones li.done { color: var(--muted); text-decoration: line-through; }
+.plan-when { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-pct { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.plan-card { display: grid; gap: 6px; margin: 4px 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; }
+.plan-card:hover { border-color: var(--accent); }
+.plan-card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.plan-card-head strong { flex: 1; min-width: 0; }
+.plan-card-foot { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; font-size: 12.5px; }
+.plan-status { font-weight: 600; }
+.plan-next { color: var(--muted); flex: 1; min-width: 0; }
+.plan-work { cursor: pointer; }
+@media (max-width: 640px) {
+  .plan-step { gap: 4px; }
+  .plan-step-no { width: 14px; }
+  .plan-hours input { width: 50px; }
+  .plan-step .icon-btn { width: 30px; flex: none; }
+}
+
 /* ---- 今日の一覧（today.html。小さな窓に置いておく用） ---- */
 .app.widget { max-width: 560px; margin: 0 auto; background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .topbar.widget-bar { height: 48px; flex-wrap: nowrap; padding: 0 8px 0 14px; gap: 8px; }

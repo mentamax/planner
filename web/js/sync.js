@@ -1,7 +1,8 @@
 // Google との接続状態の管理と、双方向同期（未送信の変更を送る → Google の最新を取り込む）。
 import * as g from './google.js';
 import * as backend from './backend.js';
-import { state, emit, persist, onMutation, onNoteChange, onInkChange, applyRemoteNotes, findItem } from './store.js';
+import { state, emit, persist, onMutation, onNoteChange, onInkChange, onPlanChange, applyRemoteNotes, applyRemotePlans, fillPlanRefs, findItem } from './store.js';
+import { mergePlans } from './plan.js';
 import { mergeRemote, mergeNotes, mergeInkIndex } from './model.js';
 import { loadInk, saveInk } from './ink.js';
 import { today, addDays, fromYMD } from './dates.js';
@@ -150,7 +151,11 @@ async function doSync({ push, pull: doPull, notes }) {
       failures = await pushPending();
       if (doPull) await pull();
     }
-    if (notes) await syncNotes();
+    if (push || doPull) fillPlanRefs(); // 送り終わったタスクの Google 側のIDを、計画に書き込む
+    if (notes) {
+      await syncNotes();
+      await syncPlans();
+    }
     setSync({
       busy: false,
       error: failures.length ? `${failures.length} 件を Google に反映できませんでした: ${failures[0]}` : null,
@@ -201,6 +206,19 @@ async function syncNotes() {
     if (upload) await g.saveNotesFile(file.id, doc);
     if (plan.download.length) emit();
     if (state.sync.notesError) state.sync.notesError = null;
+  } catch (e) {
+    if (e instanceof g.AuthError) throw e;
+    state.sync.notesError = e.status === 403 ? 'permission' : e.message || 'error';
+  }
+}
+
+/** 計画を Google ドライブの隠し領域と突き合わせる（メモと同じ扱い。失敗しても予定・タスクの同期は止めない） */
+async function syncPlans() {
+  try {
+    const file = await g.loadPlansFile();
+    const merged = mergePlans({ plans: state.plans, prefs: state.planPrefs }, file.doc);
+    applyRemotePlans(merged.incoming);
+    if (merged.upload) await g.savePlansFile(file.id, merged.doc);
   } catch (e) {
     if (e instanceof g.AuthError) throw e;
     state.sync.notesError = e.status === 403 ? 'permission' : e.message || 'error';
@@ -386,6 +404,7 @@ export async function initSync() {
   };
   onNoteChange(notesSoon);
   onInkChange(notesSoon);
+  onPlanChange(notesSoon);
 
   const stale = () => !state.sync.lastSync || Date.now() - state.sync.lastSync > 2 * 60_000;
   const whenBack = () => {

@@ -266,6 +266,16 @@ export async function loadNotesFile() {
 
 export const saveNotesFile = (id, doc) => driveWrite(id, NOTES_FILE, doc);
 
+// 締め切りから逆算した計画（plan.js）も、同じ隠し領域に 1 ファイルで置く
+const PLANS_FILE = 'planner-plans.json';
+
+export async function loadPlansFile() {
+  const id = await driveFind(PLANS_FILE);
+  return id ? { id, doc: await driveRead(id) } : { id: null, doc: null };
+}
+
+export const savePlansFile = (id, doc) => driveWrite(id, PLANS_FILE, doc);
+
 // ---- 変換（Google の形式 ⇔ アプリのアイテム） ----
 
 export function eventToItem(ev, cal) {

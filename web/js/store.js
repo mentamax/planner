@@ -2,6 +2,7 @@
 import { today, mondayOf } from './dates.js';
 import { buildDayIndex, NOTE_KEY } from './model.js';
 import { DEFAULT_CLIENT_ID } from './config.js';
+import { DEFAULT_PREFS } from './plan.js';
 
 // テストページ（tests.html）は別の保存先を使い、実データに触れない
 const NS = globalThis.PLANNER_NS || 'planner';
@@ -10,6 +11,7 @@ const KEYS = {
   notes: `${NS}.notes.v1`,
   noteTimes: `${NS}.noteTimes.v1`,
   ink: `${NS}.ink.v1`,
+  plans: `${NS}.plans.v1`,
   settings: `${NS}.settings.v1`,
   google: `${NS}.google.v1`,
   ui: `${NS}.ui.v1`,
@@ -36,6 +38,7 @@ function read(key, fallback) {
 
 const savedGoogle = read(KEYS.google, {});
 const savedUi = read(KEYS.ui, {});
+const savedPlans = read(KEYS.plans, {});
 
 export const state = {
   /** @type {import('./model.js').Item[]} */
@@ -46,6 +49,10 @@ export const state = {
   noteTimes: read(KEYS.noteTimes, {}),
   /** 手書きメモの目次。キー → { u: 更新時刻, n: 線の本数 }。線そのものは大きいので IndexedDB に置く（ink.js） */
   ink: read(KEYS.ink, {}),
+  /** 締め切りから逆算した計画（plan.js）。ID → 計画。消したものも deleted: true で残す（他の端末に伝えるため） */
+  plans: savedPlans.plans || {},
+  /** 計画に使う「作業できる時間」 */
+  planPrefs: { ...DEFAULT_PREFS, ...(savedPlans.prefs || {}) },
   settings: { ...DEFAULT_SETTINGS, ...read(KEYS.settings, {}) },
   calendars: savedGoogle.calendars || [],
   taskLists: savedGoogle.taskLists || [],
@@ -98,6 +105,7 @@ export function persist() {
     if (dirty.has('google')) write(KEYS.google, { calendars: state.calendars, taskLists: state.taskLists });
     if (dirty.has('ui')) write(KEYS.ui, { view: state.ui.view, noteScope: state.ui.noteScope });
     if (dirty.has('ink')) write(KEYS.ink, state.ink);
+    if (dirty.has('plans')) write(KEYS.plans, { plans: state.plans, prefs: state.planPrefs });
     if (dirty.has('items')) {
       try {
         write(KEYS.items, state.items);
@@ -278,6 +286,79 @@ export function applyRemoteNotes(incoming) {
     state.noteTimes[key] = time;
   }
   emit('notes');
+}
+
+// ---- 計画（締め切りからの逆算） ----
+
+const planHooks = new Set();
+/** 計画がこの端末で変わったときに呼ばれる（端末間同期の起点） */
+export const onPlanChange = fn => planHooks.add(fn);
+
+export const activePlans = () => Object.values(state.plans).filter(p => !p.deleted);
+
+const bump = p => Math.max(Date.now(), (p?.u || 0) + 1);
+
+export function savePlan(plan) {
+  state.plans[plan.id] = { ...plan, u: bump(state.plans[plan.id]) };
+  emit('plans');
+  planHooks.forEach(fn => fn());
+  return state.plans[plan.id];
+}
+
+export function removePlan(id) {
+  const plan = state.plans[id];
+  if (!plan) return null;
+  state.plans[id] = { id, deleted: true, u: bump(plan) };
+  emit('plans');
+  planHooks.forEach(fn => fn());
+  return plan;
+}
+
+export function savePlanPrefs(prefs) {
+  state.planPrefs = { ...state.planPrefs, ...prefs, u: bump(state.planPrefs) };
+  emit('plans');
+  planHooks.forEach(fn => fn());
+}
+
+/** 他の端末から届いた計画を取り込む */
+export function applyRemotePlans({ plans, prefs }) {
+  for (const p of plans) state.plans[p.id] = p;
+  if (prefs) state.planPrefs = prefs;
+  if (plans.length || prefs) emit('plans');
+}
+
+/**
+ * 計画が参照しているタスクを探す。ref = { id: この端末でのID, g: Google ToDo のID }。
+ * 端末ごとにIDが違うので、Google のIDでも探す。
+ */
+export function findPlanTask(ref) {
+  if (!ref) return null;
+  return (ref.id && findItem(ref.id)) || (ref.g && state.items.find(i => i.kind === 'task' && i.google?.id === ref.g)) || null;
+}
+
+/** Google に送り終わったタスクのIDを計画に書き込む（他の端末からも同じタスクを見つけられるように） */
+export function fillPlanRefs() {
+  let anyChanged = false;
+  for (const plan of activePlans()) {
+    let changed = false;
+    const fix = ref => {
+      const item = findPlanTask(ref);
+      if (item?.google?.id && ref.g !== item.google.id) {
+        ref.g = item.google.id;
+        changed = true;
+      }
+    };
+    if (plan.task) fix(plan.task);
+    plan.steps.forEach(s => s.task && fix(s.task));
+    if (changed) {
+      plan.u = bump(plan);
+      anyChanged = true;
+    }
+  }
+  if (anyChanged) {
+    emit('plans');
+    planHooks.forEach(fn => fn());
+  }
 }
 
 // ---- 表示と設定 ----

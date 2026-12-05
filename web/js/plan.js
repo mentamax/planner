@@ -1,0 +1,216 @@
+// 締め切りからの逆算（計画）。画面にも保存にも触れない、計算だけの部品。
+//
+// 計画 = 締め切りのあるタスクを、所要時間つきのステップに分けたもの。
+//   { id, title, deadline: 'YYYY-MM-DD', buffer: 余裕の日数, pace: 'even'（締め切りまで均等に）| 'early'（できるだけ早く）,
+//     steps: [{ id, title, minutes, done }], u: 更新時刻, deleted? }
+// 作業できる時間（prefs）と、Google カレンダーの予定で埋まっている時間から、各日の空き時間を求め、
+// 締め切りの早い計画から順に、ステップを前から空き時間へ詰めていく。
+import { addDays, diffDays, dow } from './dates.js';
+
+export const DEFAULT_PREFS = {
+  weekday: ['18:00', '23:00'], // 平日に作業できる時間帯
+  holiday: ['10:00', '22:00'], // 土日
+  maxPerDay: 180, // 1 日に割り当てる上限（分）。詰め込みすぎないように
+  u: 0,
+};
+
+const SLOT = 15; // 割り当ては 15 分単位
+
+const toMin = t => {
+  const [h, m] = String(t).split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+};
+
+/** 分 → 「1時間30分」 */
+export function fmtMinutes(m) {
+  const h = Math.floor(m / 60);
+  const r = Math.round(m % 60);
+  if (!h) return `${r}分`;
+  return r ? `${h}時間${r}分` : `${h}時間`;
+}
+
+export const isHoliday = date => [0, 6].includes(dow(date));
+
+/**
+ * その日に作業できる分数。作業時間帯から、予定で埋まっている時間（busy: [[開始分, 終了分], …]）を引く。
+ * 今日の分は、いまの時刻より後だけを数える。
+ */
+export function freeMinutes(date, prefs, busy, { today, nowMin } = {}) {
+  const [from, to] = (isHoliday(date) ? prefs.holiday : prefs.weekday).map(toMin);
+  let start = from;
+  if (date === today && nowMin != null) start = Math.max(start, Math.ceil(nowMin / SLOT) * SLOT);
+  if (to <= start) return 0;
+  // 予定どうしの重なりをまとめてから、作業時間帯と重なる分を引く
+  const merged = [];
+  for (const [s, e] of [...busy].sort((a, b) => a[0] - b[0])) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else merged.push([s, e]);
+  }
+  let free = to - start;
+  for (const [s, e] of merged) free -= Math.max(0, Math.min(e, to) - Math.max(s, start));
+  return Math.max(0, Math.floor(free / SLOT) * SLOT);
+}
+
+/**
+ * すべての計画をまとめて割り当てる（同じ日の空き時間を、複数の計画で取り合わないように）。
+ *   plans:  有効な計画の一覧
+ *   busyOn: date => その日の予定の時間帯 [[開始分, 終了分], …]
+ *   isDone: (plan, step) => そのステップが終わっているか（タスクの完了状態を見る）
+ * 戻り値: { byPlan: { 計画ID: 結果 }, byDate: { 日付: [{ planId, stepId, minutes }] } }
+ *   結果 = { steps: [{ id, finish: 完了予定日 | null, minutes, done, percent: そこまでで全体の何 % か }],
+ *            remaining: 残りの分, total, done: 終わった分, shortage: 間に合わない分, usesBuffer: 余裕の日まで使うか,
+ *            overdue: 締め切りを過ぎているか }
+ */
+export function schedulePlans(plans, { today, nowMin = null, prefs = DEFAULT_PREFS, busyOn = () => [], isDone = (p, s) => !!s.done }) {
+  const capacity = new Map();
+  const used = new Map();
+  const capOf = date => {
+    if (!capacity.has(date)) capacity.set(date, Math.min(freeMinutes(date, prefs, busyOn(date), { today, nowMin }), prefs.maxPerDay));
+    return capacity.get(date) - (used.get(date) || 0);
+  };
+  const byPlan = {};
+  const byDate = {};
+
+  const ordered = [...plans].filter(p => !p.deleted).sort((a, b) => (a.deadline < b.deadline ? -1 : a.deadline > b.deadline ? 1 : (a.createdAt || 0) - (b.createdAt || 0)));
+  for (const plan of ordered) {
+    const steps = plan.steps.map(s => ({ id: s.id, minutes: Math.max(0, Math.round(s.minutes || 0)), done: isDone(plan, s), finish: null }));
+    const total = steps.reduce((a, s) => a + s.minutes, 0);
+    const doneMin = steps.filter(s => s.done).reduce((a, s) => a + s.minutes, 0);
+    const overdue = plan.deadline < today;
+    const last = addDays(plan.deadline, -Math.max(0, plan.buffer || 0));
+    let usesBuffer = false;
+    let shortage = 0;
+
+    const pending = steps.filter(s => !s.done && s.minutes > 0);
+    const need = pending.reduce((a, s) => a + s.minutes, 0);
+
+    // 進め方が「均等」なら、「締め切り − 余裕」までの各日に、空き時間に比例して作業を配る（1 日あたりの目安 = quota）。
+    // 空き時間より作業が多いときや「できるだけ早く」のときは、目安を決めずに空き時間いっぱいまで詰める
+    const quota = new Map();
+    if (plan.pace !== 'early' && !overdue) {
+      const days = [];
+      for (let d = today; d <= last; d = addDays(d, 1)) days.push(d);
+      const caps = days.map(capOf);
+      const sum = caps.reduce((a, c) => a + c, 0);
+      if (need > 0 && need < sum) {
+        let cum = 0;
+        let given = 0;
+        days.forEach((d, i) => {
+          cum += caps[i];
+          const target = i === days.length - 1 ? need : Math.min(need, Math.ceil((need * cum) / sum / SLOT) * SLOT);
+          const q = Math.min(caps[i], Math.max(0, target - given));
+          quota.set(d, q);
+          given += q;
+        });
+      }
+    }
+    const taken = new Map();
+
+    // 前のステップから順に、今日から空いている日へ詰める。まずは「締め切り − 余裕」まで、足りなければ締め切りまで
+    let date = today;
+    for (const step of pending) {
+      let left = step.minutes;
+      while (left > 0 && date <= plan.deadline && !overdue) {
+        let avail = capOf(date);
+        if (quota.size) avail = Math.min(avail, (quota.get(date) || 0) - (taken.get(date) || 0));
+        if (avail > 0) {
+          const take = Math.min(avail, left);
+          used.set(date, (used.get(date) || 0) + take);
+          taken.set(date, (taken.get(date) || 0) + take);
+          (byDate[date] ||= []).push({ planId: plan.id, stepId: step.id, minutes: take });
+          left -= take;
+          if (date > last) usesBuffer = true;
+          if (left === 0) {
+            step.finish = date;
+            break;
+          }
+        }
+        date = addDays(date, 1);
+      }
+      if (left > 0) {
+        shortage += left;
+        step.finish = overdue ? today : plan.deadline; // 間に合わない分は、締め切り（過ぎていれば今日）までに
+      }
+    }
+
+    // 「この日までに全体の何 %」の目安
+    let sum = 0;
+    for (const step of steps) {
+      sum += step.minutes;
+      step.percent = total ? Math.round((sum / total) * 100) : 100;
+    }
+    byPlan[plan.id] = { steps, total, done: doneMin, remaining: total - doneMin, shortage, usesBuffer, overdue };
+  }
+  return { byPlan, byDate };
+}
+
+/** 計画の状態: done（全部終わった）/ late（予定日を過ぎた未完了のステップがある）/ short（間に合わない）/ tight（余裕の日まで使う）/ ok */
+export function planStatus(result, { today, savedFinish = {} } = {}) {
+  if (!result) return 'ok';
+  if (result.total > 0 && result.remaining === 0) return 'done';
+  if (result.steps.some(s => !s.done && savedFinish[s.id] && savedFinish[s.id] < today)) return 'late';
+  if (result.shortage > 0 || result.overdue) return 'short';
+  if (result.usesBuffer) return 'tight';
+  return 'ok';
+}
+
+export const STATUS_TEXT = {
+  done: '完了',
+  late: '遅れあり',
+  short: '時間が足りません',
+  tight: '余裕の日まで使います',
+  ok: '順調',
+};
+
+/** 締め切りまでの残り日数の表示 */
+export function daysLeft(deadline, today) {
+  const n = diffDays(today, deadline);
+  if (n < 0) return `${-n}日超過`;
+  if (n === 0) return '今日が締め切り';
+  return `あと${n}日`;
+}
+
+// ---- 端末間の同期（Google ドライブのアプリ専用領域に置く計画のファイル） ----
+
+/**
+ * 手元の計画と、ドライブ上の計画（他の端末が書いたもの）を、計画ごとに新しいほうへそろえる。
+ * 消した計画は deleted: true の記録として残し、他の端末にも消えたことを伝える。
+ *   local / remote: { plans: { ID: 計画 }, prefs }
+ * 戻り値: { incoming: 手元に取り込むもの { plans: [...], prefs | null }, doc: 突き合わせ後の全体, upload: ドライブを書き換えるか }
+ */
+export function mergePlans(local, remote, now = Date.now()) {
+  const rPlans = remote?.plans && typeof remote.plans === 'object' ? remote.plans : {};
+  const lPlans = local?.plans || {};
+  const merged = {};
+  const incoming = { plans: [], prefs: null };
+  let upload = !remote;
+  for (const id of new Set([...Object.keys(lPlans), ...Object.keys(rPlans)])) {
+    const l = lPlans[id];
+    const r = valid(rPlans[id]) ? rPlans[id] : null;
+    const lu = l?.u || 0;
+    const ru = r?.u || 0;
+    const winner = ru > lu ? r : l;
+    if (!winner) continue;
+    if (winner === r && ru > lu) incoming.plans.push(r);
+    else if (lu > ru) upload = true;
+    // 消してから半年たった記録は片付ける
+    if (winner.deleted && now - winner.u > 180 * 86400_000) {
+      if (r) upload = true;
+      continue;
+    }
+    merged[id] = winner;
+  }
+  const lp = local?.prefs || DEFAULT_PREFS;
+  const rp = remote?.prefs && typeof remote.prefs === 'object' ? remote.prefs : null;
+  let prefs = lp;
+  if (rp && (rp.u || 0) > (lp.u || 0)) {
+    prefs = { ...DEFAULT_PREFS, ...rp };
+    incoming.prefs = prefs;
+  } else if ((lp.u || 0) > (rp?.u || 0)) upload = true;
+  return { incoming, doc: { version: 1, plans: merged, prefs }, upload };
+}
+
+function valid(p) {
+  return !!p && typeof p.id === 'string' && typeof p.u === 'number' && (p.deleted || (typeof p.deadline === 'string' && Array.isArray(p.steps)));
+}

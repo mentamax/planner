@@ -6,6 +6,7 @@ import { daySegments } from '../model.js';
 import { NoteBox, TaskRow, EventRow, QuickAdd } from '../ui.js';
 import { ProgressBar } from './board.js';
 import { InkPreview, NotebookButton } from './notebook.js';
+import { TodayWork, PlanList } from './plans.js';
 
 const Section = (title, meta, ...content) =>
   h(
@@ -58,6 +59,7 @@ export function TodayView(date) {
       tasks.map(i => TaskRow(i, { date: d })),
       QuickAdd({ date: d, fk: `qa:today:${d}`, placeholder: isToday ? '＋ 今日のタスクを追加' : '＋ タスクを追加' }),
     ),
+    TodayWork(d),
     overdue.length
       ? Section(
           '期限切れ',
@@ -73,5 +75,6 @@ export function TodayView(date) {
       InkPreview(memoKey),
     ),
     Section(`${isToday ? '明日' : '翌日'}　${fmtDay(next)}`, Meta(nextItems.length ? `${nextItems.length} 件` : ''), nextItems.length ? nextItems : Empty('予定・タスクはありません')),
+    PlanList(),
   );
 }
