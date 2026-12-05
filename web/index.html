@@ -17,6 +17,18 @@
 <body>
   <div id="app"></div>
   <div id="overlays"></div>
+  <script>
+    // 公開直後の数分間は、新旧のファイルが混ざって読み込みに失敗することがある。そのときは 1 回だけ自動で読み込み直す
+    addEventListener('error', function (e) {
+      var m = String((e && e.message) || '');
+      if (!/does not provide an export|Importing a module script failed|Failed to fetch dynamically imported module|SyntaxError/.test(m)) return;
+      if (sessionStorage.getItem('planner.reloaded')) return;
+      sessionStorage.setItem('planner.reloaded', '1');
+      document.getElementById('app').innerHTML = '<p style="padding:24px;font:15px sans-serif;color:#7b776d">アプリを更新しています。数秒後に読み込み直します…</p>';
+      setTimeout(function () { location.reload(); }, 4000);
+    });
+    addEventListener('load', function () { setTimeout(function () { sessionStorage.removeItem('planner.reloaded'); }, 15000); });
+  </script>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
